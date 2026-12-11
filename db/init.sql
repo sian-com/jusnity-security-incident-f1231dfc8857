@@ -99,8 +99,9 @@ CREATE ROLE lab_portal_app   LOGIN PASSWORD 'demo_portal_pass_change_me';
 CREATE ROLE lab_tool_meta    LOGIN PASSWORD 'demo_tool_meta_pass_change_me';
 CREATE ROLE lab_analytics_ro LOGIN PASSWORD 'demo_analytics_ro_pass_change_me';
 
--- public スキーマは既定で全ロールが使える。必要なロールだけに渡し直す
+-- public スキーマと一時テーブル作成権限は既定で全ロールが使える。必要なロールだけに渡し直す
 REVOKE ALL ON SCHEMA public FROM PUBLIC;
+REVOKE TEMPORARY ON DATABASE lab_portal FROM PUBLIC;
 GRANT USAGE ON SCHEMA public TO lab_portal_app;
 
 -- 会員向けポータル

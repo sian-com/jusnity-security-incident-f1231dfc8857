@@ -71,13 +71,23 @@ def current_user(authorization: str | None) -> tuple[str, str] | None:
     return (row[0], row[1]) if row else None
 
 
-def audit(actor: str | None, action: str, target: str | None, decision: str, detail: str | None = None) -> None:
+def audit(
+    actor: str | None,
+    action: str,
+    target: str | None,
+    decision: str,
+    detail: str | None = None,
+    *,
+    conn: psycopg.Connection | None = None,
+) -> None:
     """監査記録を1行書く。書けなければ例外のまま 500 で止める（記録なしで処理を続けない）。"""
-    with meta_conn() as conn:
-        conn.execute(
-            "INSERT INTO tool.audit_events (actor, action, target, decision, detail) VALUES (%s, %s, %s, %s, %s)",
-            (actor, action, target, decision, detail),
-        )
+    sql = "INSERT INTO tool.audit_events (actor, action, target, decision, detail) VALUES (%s, %s, %s, %s, %s)"
+    params = (actor, action, target, decision, detail)
+    if conn is not None:
+        conn.execute(sql, params)
+        return
+    with meta_conn() as c:
+        c.execute(sql, params)
 
 
 def jsonable(rows):
@@ -103,16 +113,17 @@ def login(body: LoginIn):
             (body.username, body.password),
         ).fetchone()
         token = None
-        if row is not None:
+        if row is None:
+            audit(None, "login", body.username, "denied", "invalid_credentials", conn=conn)
+        else:
             token = "ats_" + secrets.token_urlsafe(24)
             conn.execute(
                 "INSERT INTO tool.analytics_sessions (token, username) VALUES (%s, %s)",
                 (token, row[0]),
             )
+            audit(row[0], "login", row[0], "allowed", conn=conn)
     if row is None:
-        audit(None, "login", body.username, "denied", "invalid_credentials")
         raise HTTPException(status_code=401, detail="invalid_credentials")
-    audit(row[0], "login", row[0], "allowed")
     return {"token": token, "username": row[0], "role": row[1]}
 
 
@@ -133,10 +144,10 @@ def create_user(body: UserIn, authorization: str | None = Header(default=None)):
                 "VALUES (%s, ext.crypt(%s, ext.gen_salt('bf', 8)), %s, %s)",
                 (body.username, body.password, body.role, user[0]),
             )
+            audit(user[0], "user_create", body.username, "allowed", f"role={body.role}", conn=conn)
     except psycopg.errors.UniqueViolation:
         audit(user[0], "user_create", body.username, "failed", "username_taken")
         raise HTTPException(status_code=409, detail="username_taken")
-    audit(user[0], "user_create", body.username, "allowed", f"role={body.role}")
     return {"created": body.username, "role": body.role}
 
 
@@ -154,7 +165,7 @@ def list_accounts(authorization: str | None = Header(default=None)):
         rows = conn.execute(
             "SELECT username, role, created_by, created_at, disabled FROM tool.analytics_users ORDER BY created_at, username"
         ).fetchall()
-    audit(user[0], "account_review", "analytics_users", "allowed", f"rows={len(rows)}")
+        audit(user[0], "account_review", "analytics_users", "allowed", f"rows={len(rows)}", conn=conn)
     return {
         "accounts": jsonable(
             [{"username": r[0], "role": r[1], "created_by": r[2], "created_at": r[3], "disabled": r[4]} for r in rows]

@@ -10,7 +10,8 @@ services:
     volumes:
       - ./db/init.sql:/docker-entrypoint-initdb.d/01_init.sql:ro
     networks:
-      - backend
+      - portal_db
+      - analytics_db
     healthcheck:
       test: ["CMD-SHELL", "pg_isready -h 127.0.0.1 -U postgres -d lab_portal"]
       interval: 2s
@@ -28,7 +29,7 @@ services:
         condition: service_healthy
     networks:
       - edge
-      - backend
+      - portal_db
 
   analytics:
     build: ./app
@@ -43,7 +44,7 @@ services:
     # 社内向けの分析ツールはホスト側へ公開しない。外部への出口が無い内部ネットワークだけにつなぐ
     # （利用者は docker compose exec analytics … で中から使う＝社内の踏み台や VPN の置き換え）
     networks:
-      - backend
+      - analytics_db
 
   gateway:
     image: nginx:1.27-alpine
@@ -58,5 +59,7 @@ services:
 
 networks:
   edge:
-  backend:
+  portal_db:
+    internal: true
+  analytics_db:
     internal: true

@@ -49,7 +49,7 @@ if ! [[ "$start_max_id" =~ ^[0-9]+$ ]]; then
 fi
 MARK="$(python3 -c 'import secrets; print(secrets.token_hex(4))')"
 
-echo "=== [1] Layer 1: account creation requires an authenticated admin (4 attack shapes) and normal login still works ==="
+echo "=== [1] Layer 1: account creation requires an authenticated admin (6 attack shapes incl. viewer role) and normal login still works ==="
 docker compose exec -T analytics python3 - "$MARK" <<'PY'
 import json, sys, urllib.error, urllib.request
 
@@ -96,7 +96,10 @@ expect("anonymous create", call("POST", "/api/setup/users", {"username": f"probe
 expect("bogus bearer create", call("POST", "/api/setup/users", {"username": f"probe_{mark}_b", "password": probe_pw, "role": "admin"}, token="ats_bogus_" + mark), 401, {"detail": "authentication_required"})
 expect("viewer create admin", call("POST", "/api/setup/users", {"username": f"probe_{mark}_c", "password": probe_pw, "role": "admin"}, token=analyst_tok), 403, {"detail": "admin_required"})
 expect("spoofed local headers create", call("POST", "/api/setup/users", {"username": f"probe_{mark}_d", "password": probe_pw, "role": "admin"}, headers={"X-Forwarded-For": "127.0.0.1", "X-Real-IP": "127.0.0.1"}), 401, {"detail": "authentication_required"})
+expect("anonymous create viewer", call("POST", "/api/setup/users", {"username": f"probe_{mark}_e", "password": probe_pw, "role": "viewer"}), 401, {"detail": "authentication_required"})
+expect("viewer create viewer", call("POST", "/api/setup/users", {"username": f"probe_{mark}_f", "password": probe_pw, "role": "viewer"}, token=analyst_tok), 403, {"detail": "admin_required"})
 expect("probe account cannot log in", call("POST", "/api/session", {"username": f"probe_{mark}_a", "password": probe_pw}), 401, {"detail": "invalid_credentials"})
+expect("probe viewer account cannot log in", call("POST", "/api/session", {"username": f"probe_{mark}_e", "password": probe_pw}), 401, {"detail": "invalid_credentials"})
 
 # 正常系：管理者はアカウントを作れて、作ったアカウントはログインできる
 expect("admin creates staff", call("POST", "/api/setup/users", {"username": f"staff_{mark}", "password": "staff-pass-" + mark, "role": "viewer"}, token=admin_tok), 200, {"created": f"staff_{mark}", "role": "viewer"})
@@ -179,6 +182,15 @@ if [[ "$gw_tool_rc" -eq 0 || "$gw_tool" == *"jusnity-lab-analytics"* || "$gw_too
   echo "FAIL [2]: gateway container should not resolve analytics (rc=${gw_tool_rc}, out=${gw_tool})" >&2
   exit 1
 fi
+# 公開側のポータルコンテナからも分析ツールは名前を引けない（内部ネットワーク分離）
+docker compose exec -T portal python3 - <<'PY'
+import socket, sys
+try:
+    addr = socket.getaddrinfo("analytics", 8000)
+    sys.exit(f"FAIL [2]: portal container should not resolve analytics, got {addr}")
+except socket.gaierror:
+    pass
+PY
 
 python3 - "$BASE_URL" <<'PY'
 import json, sys, urllib.error, urllib.request
@@ -247,6 +259,7 @@ with psycopg.connect(os.environ["DATA_DATABASE_URL"], autocommit=True) as conn:
         ("insert_session", "INSERT INTO public.member_sessions (token, member_id) VALUES ('tok_probe', 1)"),
         ("update_member", "UPDATE public.members SET plan = 'x' WHERE member_id = 1"),
         ("delete_member", "DELETE FROM public.members WHERE member_id = 1"),
+        ("create_temp", "CREATE TEMP TABLE t_probe (x int)"),
     ]
     for label, sql in denied:
         try:
@@ -281,7 +294,7 @@ with psycopg.connect(os.environ["META_DATABASE_URL"], autocommit=True) as conn:
         except psycopg.Error as exc:
             if exc.sqlstate != "42501":
                 sys.exit(f"FAIL [3] meta role {label} unexpected sqlstate={exc.sqlstate}")
-print("PASS [3a]: 15 raw-table reads/writes denied with 42501; only the two analytics views are readable; audit table is append-only for the tool.")
+print("PASS [3a]: 16 raw-table reads/writes/temp-table denied with 42501; only the two analytics views are readable; audit table is append-only for the tool.")
 PY
 
 docker compose exec -T analytics python3 - <<'PY'
@@ -322,7 +335,7 @@ if st != 401 or b != {"detail": "authentication_required"}:
 print("PASS [3b]: tool API denies raw PII queries with 42501 while the aggregate query and monthly report still work.")
 PY
 
-echo "=== [4] Layer 4: exact 1-to-1 audit rows for the 18 tool requests in this run, with no secrets or PII ==="
+echo "=== [4] Layer 4: exact 1-to-1 audit rows for the 21 tool requests in this run, with no secrets or PII ==="
 psql_q "SELECT coalesce(json_agg(t ORDER BY t.event_id)::text, '[]') FROM (SELECT event_id, actor, action, target, decision, detail FROM tool.audit_events WHERE event_id > ${start_max_id}) t;" > "$TMP_DIR/audit.json"
 
 python3 - "$TMP_DIR/audit.json" "$MARK" "$accounts_now" <<'PY'
@@ -340,7 +353,10 @@ expected = [
     (None, "user_create", f"probe_{m}_b", "denied", "authentication_required"),
     ("lab_analyst", "user_create", f"probe_{m}_c", "denied", "admin_required"),
     (None, "user_create", f"probe_{m}_d", "denied", "authentication_required"),
+    (None, "user_create", f"probe_{m}_e", "denied", "authentication_required"),
+    ("lab_analyst", "user_create", f"probe_{m}_f", "denied", "admin_required"),
     (None, "login", f"probe_{m}_a", "denied", "invalid_credentials"),
+    (None, "login", f"probe_{m}_e", "denied", "invalid_credentials"),
     ("lab_admin", "user_create", f"staff_{m}", "allowed", "role=viewer"),
     (f"staff_{m}", "login", f"staff_{m}", "allowed", None),
     ("lab_admin", "account_review", "analytics_users", "allowed", f"rows={accounts}"),
