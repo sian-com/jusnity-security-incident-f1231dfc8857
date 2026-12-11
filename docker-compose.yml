@@ -1,4 +1,4 @@
-name: jusnity-lab-d174-main
+name: jusnity-lab-d174-solution
 
 services:
   db:
@@ -9,6 +9,8 @@ services:
       POSTGRES_PASSWORD: demo_pg_root_pass_change_me
     volumes:
       - ./db/init.sql:/docker-entrypoint-initdb.d/01_init.sql:ro
+    networks:
+      - backend
     healthcheck:
       test: ["CMD-SHELL", "pg_isready -h 127.0.0.1 -U postgres -d lab_portal"]
       interval: 2s
@@ -19,26 +21,29 @@ services:
     build: ./app
     command: ["uvicorn", "portal:app", "--host", "0.0.0.0", "--port", "8000"]
     environment:
-      LAB_VARIANT: vulnerable-main
+      LAB_VARIANT: hardened-solution
       PORTAL_DATABASE_URL: postgresql://lab_portal_app:demo_portal_pass_change_me@db:5432/lab_portal
     depends_on:
       db:
         condition: service_healthy
+    networks:
+      - edge
+      - backend
 
   analytics:
     build: ./app
     command: ["uvicorn", "analytics:app", "--host", "0.0.0.0", "--port", "8000"]
     environment:
-      LAB_VARIANT: vulnerable-main
+      LAB_VARIANT: hardened-solution
       META_DATABASE_URL: postgresql://lab_tool_meta:demo_tool_meta_pass_change_me@db:5432/lab_portal
       DATA_DATABASE_URL: postgresql://lab_analytics_ro:demo_analytics_ro_pass_change_me@db:5432/lab_portal
     depends_on:
       db:
         condition: service_healthy
-    # 社内向けの分析ツールが、ゲートウェイを通らずにホスト側へ直接公開されている
-    # （教材では 127.0.0.1 に限定。「外部から接続できる社内システム」の置き換え）
-    ports:
-      - "127.0.0.1:${LAB_TOOL_PORT:-24121}:8000"
+    # 社内向けの分析ツールはホスト側へ公開しない。外部への出口が無い内部ネットワークだけにつなぐ
+    # （利用者は docker compose exec analytics … で中から使う＝社内の踏み台や VPN の置き換え）
+    networks:
+      - backend
 
   gateway:
     image: nginx:1.27-alpine
@@ -48,3 +53,10 @@ services:
       - portal
     ports:
       - "127.0.0.1:${LAB_PORT:-24120}:8080"
+    networks:
+      - edge
+
+networks:
+  edge:
+  backend:
+    internal: true

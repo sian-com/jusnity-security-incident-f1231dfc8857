@@ -1,5 +1,5 @@
 -- 教材用の架空データベース（実在の人物・会社・サービスとは関係ありません）
--- main ブランチ：分析ツール用のロールは「閲覧のみ」だが、業務データの全テーブル・全列を読める
+-- solution ブランチ：分析ツール用のロールは「閲覧のみ」かつ、集計・仮名のビューだけを読める
 
 CREATE SCHEMA ext;
 CREATE EXTENSION pgcrypto SCHEMA ext;
@@ -99,15 +99,31 @@ CREATE ROLE lab_portal_app   LOGIN PASSWORD 'demo_portal_pass_change_me';
 CREATE ROLE lab_tool_meta    LOGIN PASSWORD 'demo_tool_meta_pass_change_me';
 CREATE ROLE lab_analytics_ro LOGIN PASSWORD 'demo_analytics_ro_pass_change_me';
 
+-- public スキーマは既定で全ロールが使える。必要なロールだけに渡し直す
+REVOKE ALL ON SCHEMA public FROM PUBLIC;
+GRANT USAGE ON SCHEMA public TO lab_portal_app;
+
 -- 会員向けポータル
 GRANT SELECT ON members, member_sessions TO lab_portal_app;
 
--- 分析ツール自身のデータ
+-- 分析ツール自身のデータ（監査記録は書き込みだけ。読み取り・改変・削除はできない）
 GRANT USAGE ON SCHEMA ext, tool TO lab_tool_meta;
 GRANT SELECT, INSERT ON tool.analytics_users, tool.analytics_sessions TO lab_tool_meta;
 GRANT INSERT ON tool.audit_events TO lab_tool_meta;
 GRANT USAGE ON SEQUENCE tool.audit_events_event_id_seq TO lab_tool_meta;
 
--- 分析ツールから業務データへの接続：SELECT だけを渡した「閲覧のみ」の設定。
--- 更新・削除はできないが、業務データの全テーブル・全列（連絡先・ログイン用トークン・作品の閲覧パスワード）を読める。
-GRANT SELECT ON ALL TABLES IN SCHEMA public TO lab_analytics_ro;
+-- 分析ツールから業務データへの接続：生のテーブルには一切触れさせず、
+-- 集計用ビューと仮名の区分ビューだけを読めるようにする（ビューの所有者は postgres）。
+CREATE SCHEMA analytics;
+CREATE VIEW analytics.monthly_signups AS
+    SELECT to_char(created_at, 'YYYY-MM') AS month, count(*)::int AS signups
+    FROM public.members GROUP BY 1;
+CREATE VIEW analytics.member_segments AS
+    SELECT member_id, plan, to_char(created_at, 'YYYY-MM') AS signup_month
+    FROM public.members;
+
+REVOKE ALL ON ALL TABLES IN SCHEMA public FROM lab_analytics_ro;
+GRANT USAGE ON SCHEMA analytics TO lab_analytics_ro;
+GRANT SELECT ON analytics.monthly_signups, analytics.member_segments TO lab_analytics_ro;
+-- 閲覧のみ：既定で読み取り専用のトランザクションにする（権限でも書き込みは渡していない）
+ALTER ROLE lab_analytics_ro SET default_transaction_read_only = on;
